@@ -698,6 +698,8 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				subfolderPath: tabWizardState.subfolderPath ?? undefined,
 				agentSessionId: tabWizardState.agentSessionId ?? undefined,
 				subfolderName: tabWizardState.subfolderName ?? undefined,
+				plannerModel: tabWizardState.sessionCustomModel ?? undefined,
+				plannerEffort: tabWizardState.sessionCustomEffort ?? undefined,
 				showWizardThinking: latestWizardState?.showWizardThinking ?? false,
 				thinkingContent: latestWizardState?.thinkingContent ?? '',
 			};

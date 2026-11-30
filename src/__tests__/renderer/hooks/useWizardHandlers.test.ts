@@ -1286,6 +1286,37 @@ describe('useWizardHandlers', () => {
 			expect(activeTab?.wizardState?.conversationHistory).toHaveLength(1);
 		});
 
+		it.each([
+			['an explicit pair', { sessionCustomModel: 'opus', sessionCustomEffort: 'high' }],
+			['the provider default', {}],
+		])('mirrors the frozen model and effort onto the tab for %s', async (_label, frozen) => {
+			const session = createMockSession();
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const deps = createMockDeps({
+				inlineWizardContext: {
+					...createMockDeps().inlineWizardContext,
+					getStateForTab: vi.fn().mockReturnValue({
+						...createMatchingInlineWizardTabState({ isActive: true }),
+						...frozen,
+					}),
+				} as any,
+			});
+
+			renderHook(() => useWizardHandlers(deps));
+
+			await act(async () => {
+				await new Promise((r) => setTimeout(r, 50));
+			});
+
+			const wizardState = useSessionStore
+				.getState()
+				.sessions[0].aiTabs.find((t) => t.id === 'tab-1')?.wizardState;
+			expect(wizardState?.isActive).toBe(true);
+			expect(wizardState?.plannerModel).toBe(frozen.sessionCustomModel);
+			expect(wizardState?.plannerEffort).toBe(frozen.sessionCustomEffort);
+		});
+
 		it('clears wizard state when wizard is no longer active on tab', async () => {
 			const tab = createMockTab({
 				wizardState: {

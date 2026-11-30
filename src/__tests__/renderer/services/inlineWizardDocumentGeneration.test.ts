@@ -1338,6 +1338,46 @@ CONTENT:
 					expect(vi.getTimerCount()).toBe(0);
 				}
 			);
+
+			it('counts thinking, tool and usage events as proof of life when no data arrives', async () => {
+				// A stream-json run emits `data` only with its final result, so on a
+				// long turn these three are the only signals there are.
+				const stopListening = vi.fn();
+				const liveness = {
+					onThinkingChunk: vi.fn((_alive: (id: string) => void) => stopListening),
+					onToolExecution: vi.fn((_alive: (id: string) => void) => stopListening),
+					onUsage: vi.fn((_alive: (id: string) => void) => stopListening),
+				};
+				Object.assign(window.maestro.process, liveness);
+				try {
+					config.agentType = 'claude-code';
+					const { pending, id } = await start();
+					const signals = Object.values(liveness).map((listener) => listener.mock.calls[0][0]);
+					// An hour of work, one signal every 15 minutes, never any data.
+					for (let turn = 0; turn < 4; turn++) {
+						await vi.advanceTimersByTimeAsync(15 * 60_000);
+						signals[turn % signals.length](id);
+					}
+					expect(window.maestro.process.kill).not.toHaveBeenCalled();
+					expect(onError).not.toHaveBeenCalled();
+					// Another process's activity is not this run's proof of life.
+					await vi.advanceTimersByTimeAsync(19 * 60_000);
+					for (const signal of signals) signal('unrelated-process');
+					await vi.advanceTimersByTimeAsync(60_000 - 1);
+					expect(window.maestro.process.kill).not.toHaveBeenCalled();
+					await vi.advanceTimersByTimeAsync(1);
+					expect(await pending).toMatchObject({
+						success: false,
+						error: expect.stringContaining('20 minutes of inactivity'),
+					});
+					expect(window.maestro.process.kill).toHaveBeenCalledExactlyOnceWith(id);
+					expect(stopListening).toHaveBeenCalledTimes(3);
+					expect(vi.getTimerCount()).toBe(0);
+				} finally {
+					for (const key of Object.keys(liveness))
+						delete (window.maestro.process as unknown as Record<string, unknown>)[key];
+				}
+			});
 		});
 	});
 });

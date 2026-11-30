@@ -18,6 +18,8 @@ import type { ExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
 import { substituteTemplateVariables, type TemplateContext } from '../utils/templateVariables';
 import { readGrokWizardOutput, GROK_WIZARD_GENERATION_ARGS } from '../utils/grokWizard';
+import { createIdleWatchdog } from '../../shared/maestro-lib/control/idle-watchdog';
+import { subscribeToAgentLiveness } from './agentLiveness';
 
 let cachedWizardDocumentGenerationPrompt: string | null = null;
 let cachedWizardInlineIterateGenerationPrompt: string | null = null;
@@ -64,9 +66,10 @@ import {
 } from '../../shared/claudeTokenMode';
 
 /**
- * Generation timeout in milliseconds (20 minutes).
+ * How long a generation run may go SILENT before it is killed (20 minutes).
+ * An idle budget, not a duration: any proof of life restarts it.
  */
-const GENERATION_TIMEOUT = 1200000;
+const GENERATION_IDLE_TIMEOUT_MS = 1200000;
 
 /**
  * Extract displayable text from streaming JSON chunks.
@@ -1009,13 +1012,14 @@ export async function generateInlineDocuments(
 				let fileWatcherCleanup: (() => void) | undefined;
 				let pollIntervalId: ReturnType<typeof setInterval> | undefined;
 
-				/**
-				 * Reset the inactivity timeout - called on any activity
-				 */
-				const resetTimeout = () => {
-					clearTimeout(timeoutId);
-
-					timeoutId = setTimeout(() => {
+				// Silence budget for the run, re-armed by every proof of life: data and
+				// folder activity below, plus thinking chunks, tool executions and usage
+				// reports through subscribeToAgentLiveness. A stream-json run emits
+				// `data` only with its final result, so a timer re-armed on data alone
+				// was a hard 20-minute deadline on a long thinking turn.
+				const watchdog = createIdleWatchdog({
+					idleMs: GENERATION_IDLE_TIMEOUT_MS,
+					onIdle: () => {
 						stopRequested = true;
 						logger.error('[InlineWizardDocGen] TIMEOUT fired! Session:', undefined, sessionId);
 						cleanupAll();
@@ -1033,28 +1037,17 @@ export async function generateInlineDocuments(
 							rawOutput: outputBuffer,
 							error: 'Generation timed out after 20 minutes of inactivity. Please try again.',
 						});
-					}, GENERATION_TIMEOUT);
-				};
-
-				// Set up timeout (20 minutes for complex generation)
-				let timeoutId = setTimeout(() => {
-					stopRequested = true;
-					logger.error('[InlineWizardDocGen] TIMEOUT fired! Session:', undefined, sessionId);
-					cleanupAll();
-					window.maestro.process
-						.kill(sessionId)
-						.catch((err) =>
-							logger.warn('[InlineWizardDocGen] Failed to kill session on timeout:', undefined, err)
-						);
-					resolve({
-						success: false,
-						rawOutput: outputBuffer,
-						error: 'Generation timed out after 20 minutes. Please try again.',
-					});
-				}, GENERATION_TIMEOUT);
+					},
+				});
+				// `data` is skipped: the data listener below already hears it.
+				const livenessCleanup = subscribeToAgentLiveness(sessionId, watchdog.touch, {
+					skip: ['data'],
+				});
 
 				function cleanupAll() {
 					settled = true;
+					watchdog.disarm();
+					livenessCleanup();
 					config.signal?.removeEventListener('abort', onAbort);
 					errorListenerCleanup?.();
 					errorListenerCleanup = undefined;
@@ -1084,7 +1077,6 @@ export async function generateInlineDocuments(
 
 				function onAbort() {
 					stopRequested = true;
-					clearTimeout(timeoutId);
 					cleanupAll();
 					void window.maestro.process
 						.kill(sessionId)
@@ -1131,7 +1123,7 @@ export async function generateInlineDocuments(
 									data.filename,
 									data.eventType,
 								]);
-								resetTimeout();
+								watchdog.touch();
 
 								if (data.filename && (data.eventType === 'rename' || data.eventType === 'change')) {
 									documentEmitter.tryEmitFile(data.filename).catch((err) => {
@@ -1171,7 +1163,7 @@ export async function generateInlineDocuments(
 					(receivedSessionId: string, data: string) => {
 						if (receivedSessionId === sessionId && !settled) {
 							outputBuffer += data;
-							resetTimeout();
+							watchdog.touch();
 							callbacks?.onChunk?.(data);
 						}
 					}
@@ -1181,7 +1173,6 @@ export async function generateInlineDocuments(
 				exitListenerCleanup = window.maestro.process.onExit(
 					(receivedSessionId: string, code: number, signal?: number) => {
 						if (receivedSessionId === sessionId && !settled) {
-							clearTimeout(timeoutId);
 							cleanupAll();
 
 							logger.info('[InlineWizardDocGen] Agent exited with code:', undefined, code);
@@ -1247,7 +1238,6 @@ export async function generateInlineDocuments(
 						}
 						if (isGrok && !spawnResult.success) {
 							cleanupAll();
-							clearTimeout(timeoutId);
 							resolve({
 								success: false,
 								rawOutput: outputBuffer,
@@ -1261,7 +1251,6 @@ export async function generateInlineDocuments(
 					})
 					.catch((error: Error) => {
 						cleanupAll();
-						clearTimeout(timeoutId);
 						resolve({
 							success: false,
 							rawOutput: outputBuffer,

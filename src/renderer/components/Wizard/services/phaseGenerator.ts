@@ -170,7 +170,10 @@ export interface GenerationCallbacks {
 	onComplete?: (result: GenerationResult) => void;
 	/** Called on error */
 	onError?: (error: string) => void;
-	/** Called when activity occurs (data chunk or file change) - allows external timeout reset */
+	/**
+	 * Called on every proof of life (data, thinking chunk, tool execution, usage
+	 * report, or file change) - allows external timeout reset
+	 */
 	onActivity?: () => void;
 }
 
@@ -193,6 +196,8 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../../../shared/claudeTokenMode';
+import { createIdleWatchdog } from '../../../../shared/maestro-lib/control/idle-watchdog';
+import { subscribeToAgentLiveness } from '../../../services/agentLiveness';
 
 /**
  * Sanitize a filename to prevent path traversal attacks.
@@ -220,9 +225,11 @@ export function sanitizeFilename(filename: string): string {
 }
 
 /**
- * Generation timeout in milliseconds (20 minutes - large codebases need time for exploration)
+ * How long a generation run may go SILENT before it is killed (20 minutes).
+ * This is an idle budget, not a duration: every thinking chunk, tool call,
+ * usage report, data chunk, or file write restarts it (see `createIdleWatchdog`).
  */
-const GENERATION_TIMEOUT = 1200000;
+const GENERATION_IDLE_TIMEOUT_MS = 1200000;
 
 /**
  * Debug log entry for wizard troubleshooting
@@ -618,6 +625,8 @@ class PhaseGenerator {
 	private stderrListenerCleanup?: () => void;
 	private currentWatchPath?: string;
 	private pollIntervalId?: ReturnType<typeof setInterval>;
+	/** Disarms the run's idle watchdog and drops its liveness listeners. */
+	private stopIdleWatchdog?: () => void;
 	private generationAbort?: AbortController;
 	private cancelRun?: () => void;
 
@@ -963,7 +972,7 @@ class PhaseGenerator {
 			agentType: config.agentType,
 			cwd: config.directoryPath,
 			promptLength: prompt.length,
-			timeoutMs: GENERATION_TIMEOUT,
+			timeoutMs: GENERATION_IDLE_TIMEOUT_MS,
 		});
 
 		wizardDebugLogger.log('spawn', 'Starting agent run', {
@@ -971,13 +980,12 @@ class PhaseGenerator {
 			agentType: config.agentType,
 			cwd: config.directoryPath,
 			promptLength: prompt.length,
-			timeoutMs: GENERATION_TIMEOUT,
+			timeoutMs: GENERATION_IDLE_TIMEOUT_MS,
 			command: agent.command,
 			args: agent.args,
 		});
 
 		return new Promise<GenerationResult>((resolve) => {
-			let timeoutId: ReturnType<typeof setTimeout>;
 			let lastDataTime = Date.now();
 			let dataChunks = 0;
 			let fileWatcherCleanup: (() => void) | undefined;
@@ -990,7 +998,6 @@ class PhaseGenerator {
 			const finish = (result: GenerationResult) => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timeoutId);
 				this.cleanup();
 				fileWatcherCleanup?.();
 				errorListenerCleanup?.();
@@ -1015,15 +1022,16 @@ class PhaseGenerator {
 			}
 
 			/**
-			 * Reset the inactivity timeout - called on any activity (data chunk or file change)
-			 * This ensures the timeout only fires after 5 minutes of NO activity
+			 * Silence budget for the run. Re-armed by every proof of life: data and
+			 * file activity in the Auto Run folder below, plus thinking chunks, tool
+			 * executions and usage reports through subscribeToAgentLiveness. A
+			 * stream-json run emits `data` only with its final result, so a timer
+			 * re-armed on data alone was a hard 20-minute deadline on a long
+			 * thinking turn.
 			 */
-			const resetTimeout = () => {
-				if (settled) return;
-				clearTimeout(timeoutId);
-				lastDataTime = Date.now();
-
-				timeoutId = setTimeout(() => {
+			const watchdog = createIdleWatchdog({
+				idleMs: GENERATION_IDLE_TIMEOUT_MS,
+				onIdle: () => {
 					const elapsed = Date.now() - startTime;
 					const timeSinceLastActivity = Date.now() - lastDataTime;
 					logger.error('[PhaseGenerator] TIMEOUT after', undefined, [elapsed, 'ms total']);
@@ -1053,7 +1061,25 @@ class PhaseGenerator {
 						rawOutput: this.outputBuffer,
 					});
 					stopProcess();
-				}, GENERATION_TIMEOUT);
+				},
+			});
+			const touch = () => {
+				lastDataTime = Date.now();
+				watchdog.touch();
+			};
+			// `data` is skipped: the data listener below already hears it.
+			const livenessCleanup = subscribeToAgentLiveness(
+				sessionId,
+				() => {
+					touch();
+					callbacks?.onActivity?.();
+				},
+				{ skip: ['data'] }
+			);
+			// cleanup() runs this on every exit path, including abort()
+			this.stopIdleWatchdog = () => {
+				watchdog.disarm();
+				livenessCleanup();
 			};
 
 			// Set up data listener
@@ -1071,8 +1097,8 @@ class PhaseGenerator {
 						preview: data.slice(0, 200),
 					});
 
-					// Reset timeout on activity - any data chunk means the agent is working
-					resetTimeout();
+					// Any data chunk means the agent is working
+					touch();
 					callbacks?.onActivity?.();
 
 					// Log progress every 10 chunks
@@ -1241,8 +1267,8 @@ class PhaseGenerator {
 									folderPath: data.folderPath,
 								});
 
-								// Reset timeout on file activity
-								resetTimeout();
+								// File activity is proof of life too
+								touch();
 								callbacks?.onActivity?.();
 
 								// Route the change through the shared emitter, which reads
@@ -1281,9 +1307,9 @@ class PhaseGenerator {
 				});
 			}, POLL_INTERVAL_MS);
 
-			// Initialize the timeout
-			resetTimeout();
-			wizardDebugLogger.log('info', 'Timeout initialized', { timeoutMs: GENERATION_TIMEOUT });
+			wizardDebugLogger.log('info', 'Idle watchdog armed', {
+				timeoutMs: GENERATION_IDLE_TIMEOUT_MS,
+			});
 
 			// Spawn the agent using the secure IPC channel
 			logger.info('[PhaseGenerator] Spawning agent...');
@@ -1445,6 +1471,10 @@ class PhaseGenerator {
 	 * Clean up listeners and file watcher
 	 */
 	private cleanup(): void {
+		if (this.stopIdleWatchdog) {
+			this.stopIdleWatchdog();
+			this.stopIdleWatchdog = undefined;
+		}
 		// Stop the periodic disk-poll backstop for document streaming
 		if (this.pollIntervalId !== undefined) {
 			clearInterval(this.pollIntervalId);

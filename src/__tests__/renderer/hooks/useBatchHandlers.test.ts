@@ -198,6 +198,9 @@ beforeEach(() => {
 		groupChat: {
 			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),
 		},
+		cue: {
+			notifyAutoRunCompleted: vi.fn().mockResolvedValue(0),
+		},
 		leaderboard: {
 			submit: vi.fn().mockResolvedValue({ success: false }),
 		},
@@ -953,6 +956,40 @@ describe('useBatchHandlers', () => {
 				'Release Agent',
 				result
 			);
+		});
+
+		it('reports the finished run to Cue once, so autorun.completed fires', () => {
+			const session = createMockSession({ id: 'session-1', name: 'Worker' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			useSettingsStore.setState({ firstAutoRunCompleted: true, leaderboardRegistration: null });
+			renderHook(() => useBatchHandlers(createDeps()));
+			const callArgs = vi.mocked(useBatchProcessor).mock.calls[0][0];
+
+			act(() => {
+				callArgs.onComplete({
+					sessionId: 'session-1',
+					sessionName: 'Worker',
+					completedTasks: 2,
+					totalTasks: 5,
+					wasStopped: true,
+					elapsedTimeMs: 60000,
+					inputTokens: 1000,
+					outputTokens: 500,
+					totalCostUsd: 0.05,
+					documentsProcessed: 2,
+					documents: ['phase-1', 'phase-2'],
+				});
+			});
+
+			expect(window.maestro.cue.notifyAutoRunCompleted).toHaveBeenCalledTimes(1);
+			expect(window.maestro.cue.notifyAutoRunCompleted).toHaveBeenCalledWith({
+				sessionId: 'session-1',
+				documents: ['phase-1', 'phase-2'],
+				completedTasks: 2,
+				totalTasks: 5,
+				status: 'stopped',
+				elapsedTimeMs: 60000,
+			});
 		});
 
 		it('sends toast notification on completion', () => {

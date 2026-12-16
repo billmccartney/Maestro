@@ -51,6 +51,12 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 		hasWebhookTriggerConfig(data.config)
 	);
 
+	// The `autorun.completed` source box, as typed. Kept as text so a comma or a
+	// space the user is still typing survives the parse into names.
+	const [autoRunSourceText, setAutoRunSourceText] = useState(() =>
+		agentListText(data.config.source_session)
+	);
+
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
 
@@ -64,6 +70,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 
 	useEffect(() => {
 		setGithubWebhookOpen(hasWebhookTriggerConfig(data.config));
+		setAutoRunSourceText(agentListText(data.config.source_session));
 		// Re-read only when a different trigger is selected: while editing, the
 		// checkbox owns this, so clearing a field does not collapse the section.
 	}, [node.id]);
@@ -140,6 +147,36 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 				delete next.gh_labels;
 			} else {
 				next.gh_labels = labels;
+			}
+			setLocalConfig(next);
+			debouncedUpdate(next);
+		},
+		[localConfig, debouncedUpdate]
+	);
+
+	/**
+	 * Parse the `autorun.completed` source box (agent names, comma-separated)
+	 * into `source_session`. The stable ids YAML carried are dropped with any
+	 * edit: they named the agents the old text did, and the runtime matches on
+	 * either, so a stale id would keep firing for an agent the user removed.
+	 */
+	const updateAutoRunSource = useCallback(
+		(raw: string) => {
+			setAutoRunSourceText(raw);
+			const names = Array.from(
+				new Set(
+					raw
+						.split(',')
+						.map((entry) => entry.trim())
+						.filter(Boolean)
+				)
+			);
+			const next = { ...localConfig };
+			delete next.source_session_ids;
+			if (names.length === 0) {
+				delete next.source_session;
+			} else {
+				next.source_session = names.length === 1 ? names[0] : names;
 			}
 			setLocalConfig(next);
 			debouncedUpdate(next);
@@ -400,6 +437,26 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
 						Source agent is determined by incoming edges. Connect a trigger or agent node to
 						configure the source.
+					</div>
+				</div>
+			);
+		case 'autorun.completed':
+			return (
+				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+					{nameField}
+					<label style={themedLabelStyle}>
+						Source agent
+						<input
+							type="text"
+							value={autoRunSourceText}
+							onChange={(e) => updateAutoRunSource(e.target.value)}
+							placeholder="Agent name"
+							style={themedInputStyle}
+						/>
+					</label>
+					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
+						Fires once when this agent&apos;s Auto Run ends, whether it completed, was stopped, or
+						failed. Separate several agents with commas; any one of them fires it.
 					</div>
 				</div>
 			);
@@ -695,6 +752,11 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 		default:
 			return null;
 	}
+}
+
+/** A `source_session` value as the text box shows it. */
+function agentListText(value: string | string[] | undefined): string {
+	return Array.isArray(value) ? value.join(', ') : (value ?? '');
 }
 
 interface MaxNotificationsControlProps {

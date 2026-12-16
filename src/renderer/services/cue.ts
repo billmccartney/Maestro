@@ -7,6 +7,7 @@
  */
 
 import type {
+	CueAutoRunCompletion,
 	CueSettings,
 	CueSessionStatus,
 	CueGraphSession,
@@ -197,6 +198,19 @@ export const cueService = {
 			call: () => window.maestro.cue.triggerSubscription(subscriptionName, prompt, sourceAgentId),
 			errorContext: 'Cue triggerSubscription',
 			rethrow: true,
+		});
+	},
+
+	/**
+	 * Report that an agent's Auto Run ended, so `autorun.completed`
+	 * subscriptions fire. Resolves to how many fired. A failed report is logged
+	 * and answers 0: it must never break the end of the run that raised it.
+	 */
+	async notifyAutoRunCompleted(completion: CueAutoRunCompletion): Promise<number> {
+		return createIpcMethod({
+			call: () => window.maestro.cue.notifyAutoRunCompleted(completion),
+			errorContext: 'Cue notifyAutoRunCompleted',
+			defaultValue: 0,
 		});
 	},
 

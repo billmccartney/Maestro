@@ -21,6 +21,7 @@ Cue is an event-driven automation system that triggers AI agent prompts in respo
 | `time.scheduled`      | Cron-like triggers (specific times/days)                  | `triggers/cue-scheduled-trigger-source.ts`     |
 | `file.changed`        | File system change via chokidar watcher                   | `triggers/cue-file-watcher-trigger-source.ts`  |
 | `agent.completed`     | Fires when another agent finishes                         | `cue-engine` (reactive)                        |
+| `autorun.completed`   | Fires once when an agent's Auto Run ends                  | `cue-completion-service.ts` (reactive)         |
 | `github.pull_request` | New PRs detected via `gh` CLI polling                     | `triggers/cue-github-poller-trigger-source.ts` |
 | `github.issue`        | New issues detected via `gh` CLI polling                  | `triggers/cue-github-poller-trigger-source.ts` |
 | `github.label`        | A label added to a PR or issue (repo issue-event feed)    | `triggers/cue-github-poller-trigger-source.ts` |
@@ -112,6 +113,7 @@ Template variables populated for events:
 - All events: `cue.eventType`, `cue.triggerName`, `cue.runId`, `cue.eventTimestamp`
 - `file.changed`: `cue.filePath`, `cue.fileName`, `cue.fileDir`, `cue.fileExt`, `cue.fileChangeType`
 - `agent.completed`: `cue.sourceSession`, `cue.sourceOutput`, `cue.sourceStatus`, `cue.sourceExitCode`
+- `autorun.completed`: `cue.sourceSession`, `cue.sourceAgentId`, `cue.autoRunStatus`, `cue.autoRunDocs`, `cue.autoRunCompletedTasks`, `cue.autoRunTotalTasks`, `cue.sourceDuration`
 - `task.pending`: `cue.taskFile`, `cue.taskCount`, `cue.taskList`, `cue.taskContent`
 - `github.*`: `cue.ghNumber`, `cue.ghTitle`, `cue.ghAuthor`, `cue.ghUrl`, `cue.ghBody`, `cue.ghLabels`, etc.
 

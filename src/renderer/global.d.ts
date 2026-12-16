@@ -5224,6 +5224,13 @@ interface MaestroAPI {
 			prompt?: string,
 			sourceAgentId?: string
 		) => Promise<boolean>;
+		/**
+		 * Report that an agent's Auto Run ended, so `autorun.completed`
+		 * subscriptions fire. Resolves to how many fired (0 while Cue is off).
+		 */
+		notifyAutoRunCompleted: (
+			completion: import('../shared/cue').CueAutoRunCompletion
+		) => Promise<number>;
 		getQueueStatus: () => Promise<Record<string, number>>;
 		getMetrics: () => Promise<import('../main/cue/cue-metrics').CueMetrics | null>;
 		getFanInHealth: () => Promise<import('../main/cue/cue-fan-in-tracker').FanInHealthEntry[]>;

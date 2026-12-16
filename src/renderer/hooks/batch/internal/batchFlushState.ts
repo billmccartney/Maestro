@@ -21,6 +21,8 @@ export interface AutoRunFlushState {
 	getOutputTokens: () => number;
 	getTotalCost: () => number;
 	getDocumentsProcessed: () => number;
+	/** Folder-relative names of the run's documents. Absent for a goal run. */
+	getDocuments?: () => string[];
 	/** Which engine registered this run, so a force-kill reports the same kind. */
 	kind?: AutoRunKind;
 }

@@ -43,7 +43,11 @@ import {
 } from '../utils/hostedSession';
 import { applyAutoRunMirrorFrame } from '../hooks/batch/useAutoRunStateMirror';
 import { useBatchStore } from '../stores/batchStore';
-import { mirroredRunCompleteInfo, notifyAutoRunComplete } from './autoRunCompletion';
+import {
+	mirroredRunCompleteInfo,
+	notifyAutoRunComplete,
+	reportAutoRunCompletedToCue,
+} from './autoRunCompletion';
 import {
 	followHostedHandoffs,
 	nextHostedHandoffDeadline,
@@ -167,7 +171,9 @@ function syncHostedAutoRun(
 	if (ended && connected && announcesRunEnds) {
 		// The peer mirror hands the sync only running frames and `null` (`setAgentAutoRun()`), and a
 		// host sends its final counts before that `null`, so the last mirror holds how it ended.
-		notifyAutoRunComplete(mirroredRunCompleteInfo(sessionId, sessionName, before));
+		const info = mirroredRunCompleteInfo(sessionId, sessionName, before);
+		notifyAutoRunComplete(info);
+		reportAutoRunCompletedToCue(info);
 	}
 	if (ended) {
 		// The run's end drops the notes no task took, as a local run's end does. The host records a
